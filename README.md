@@ -10,7 +10,7 @@ A high-performance Telegram bot for downloading media from **YouTube (Shorts)**,
 
 ## ✨ Key Features
 
-- 🔴 **YouTube**: Full videos and Shorts, delivered as **1080p60 H.264 + AAC** — the highest combination Telegram's `sendVideo` can actually decode. Downloaded with a 16-connection `aria2c` and merged by FFmpeg.
+- 🔴 **YouTube**: Full videos and Shorts in the best codec Telegram can play — up to **4K AV1/VP9**, with H.264 fallback. No server-side transcoding. Downloaded with a 16-connection `aria2c` and merged by FFmpeg.
 - 🟣 **Instagram**: Reels and videos, downloaded anonymously from the public page and upgraded to a session when cookies are usable, plus **photo carousels** sent as a Telegram album.
 - ⚫ **TikTok**: Watermark-free downloads with browser TLS impersonation.
 - ⚪ **X (Twitter)**: Fast native video downloads from public posts without requiring cookies.
@@ -135,14 +135,15 @@ from https://my.telegram.org/apps (mode `600`, never commit it). Then set
 > Full recipe: `walkthrough.md`, section 10.
 
 > [!NOTE]
-> Telegram cannot decode AV1/VP9 or Opus-in-MP4 in `sendVideo` — the message is
-> accepted but renders as a 320×320, 0-second stub. That is why the YouTube
-> selector prefers H.264 + AAC and tops out at 1080p60: 4K on YouTube exists
-> only as VP9/AV1.
+> Telegram accepts AV1 and VP9 in MP4, but files above ~10 MB are not
+> auto-analysed: the handler passes `width`, `height` and `duration` explicitly.
+> Without them the video shows up as a 320×320, 0-second stub regardless of
+> codec. Audio is kept as AAC (`format 140`); Opus-in-MP4 is avoided.
 >
-> For files above ~10 MB Telegram also skips automatic video analysis, so the
-> handler passes `width`, `height` and `duration` explicitly. Without them even
-> a valid H.264 file shows up as a 320×320 stub.
+> The YouTube selector takes the highest resolution first, then prefers AV1,
+> then VP9, then H.264. H.264 is the most universally playable; with AV1/VP9
+> some clients (notably iOS) require the whole file to be downloaded before
+> playback starts.
 
 ---
 

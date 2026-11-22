@@ -142,14 +142,18 @@ def _build_opts(platform: str, tmpdir: Path) -> dict:
     if platform == "YouTube":
         cookie_file = COOKIES_YT_PATH
         ydl_opts.update({
-            # Telegram's sendVideo needs H.264 video AND AAC audio in MP4.
-            # AV1/VP9 or Opus-in-MP4 are accepted but show up as a 320x320,
-            # 0-second video. On YouTube H.264 caps at 1080p60, and format 140
-            # is AAC — still far above the old 360p progressive format.
-            "format": (
-                "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/"
-                "bv*+ba[acodec^=mp4a]/bv*+ba/b"
-            ),
+            # Highest resolution first, then AV1 -> VP9 -> H.264, audio AAC.
+            # Sorting by resolution first avoids losing 4K when AV1 is only
+            # available at a lower resolution than VP9. No transcoding is
+            # needed; files above ~10 MB get explicit width/height/duration.
+            "format": "bv*+ba/b",
+            "format_sort": [
+                "res",
+                "vcodec:av01",
+                "vcodec:vp9",
+                "vcodec:h264",
+                "acodec:aac",
+            ],
             "merge_output_format": "mp4",
             "external_downloader": "aria2c",
             "external_downloader_args": ["-x16", "-k1M"],
