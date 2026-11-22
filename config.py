@@ -8,6 +8,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 COOKIES_YT_PATH = os.getenv("COOKIES_YT_PATH")
 COOKIES_INST_PATH = os.getenv("COOKIES_INST_PATH")
 
+# Local Bot API server (2 GB uploads). Empty means cloud api.telegram.org (50 MB).
+LOCAL_BOT_API_URL = os.getenv("LOCAL_BOT_API_URL", "").strip()
+
 # Chat that receives health alerts. Empty disables the alert channel, but
 # /status still works for anyone. Set it with the /id command in the bot.
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()

@@ -10,7 +10,7 @@ A high-performance Telegram bot for downloading media from **YouTube (Shorts)**,
 
 ## ✨ Key Features
 
-- 🔴 **YouTube**: Full videos and Shorts up to 4K (via FFmpeg merge), using a 16-connection `aria2c`.
+- 🔴 **YouTube**: Full videos and Shorts, delivered as **1080p60 H.264 + AAC** — the highest combination Telegram's `sendVideo` can actually decode. Downloaded with a 16-connection `aria2c` and merged by FFmpeg.
 - 🟣 **Instagram**: Reels and videos, downloaded anonymously from the public page and upgraded to a session when cookies are usable, plus **photo carousels** sent as a Telegram album.
 - ⚫ **TikTok**: Watermark-free downloads with browser TLS impersonation.
 - ⚪ **X (Twitter)**: Fast native video downloads from public posts without requiring cookies.
@@ -36,6 +36,7 @@ A high-performance Telegram bot for downloading media from **YouTube (Shorts)**,
 
 - **Python 3.11+** — yt-dlp has dropped 3.10.
 - `ffmpeg` and `aria2` for full quality and fast YouTube downloads.
+- **Docker** (optional) — only if you want the 2 GB upload limit via a local Bot API server.
 
 ```bash
 sudo apt update
@@ -50,8 +51,8 @@ sudo apt install -y ffmpeg aria2 python3.11-venv
 ```bash
 git clone https://github.com/medellin17/video_loader.git
 cd video_loader
-python3.11 -m venv venv
-source venv/bin/activate
+python3.11 -m venv venv311
+source venv311/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -65,6 +66,9 @@ COOKIES_INST_PATH=cookies_inst.txt
 ADMIN_CHAT_ID=
 # How often cookies are probed, hours
 HEALTH_CHECK_INTERVAL_HOURS=6
+# Optional: local Bot API server (raises uploads from 50 MB to 2 GB).
+# Leave empty to use the cloud api.telegram.org.
+LOCAL_BOT_API_URL=
 ```
 > [!IMPORTANT]
 > **Instagram videos do not need cookies.** Public posts are scraped from the web page,
@@ -96,7 +100,7 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=/root/video_loader
-ExecStart=/root/video_loader/venv/bin/python main.py
+ExecStart=/root/video_loader/venv311/bin/python main.py
 Restart=always
 
 [Install]
@@ -107,12 +111,46 @@ systemctl daemon-reload
 systemctl enable --now videoloader
 ```
 
+### 4. Optional: local Bot API server (2 GB uploads)
+
+The cloud Bot API caps `sendVideo` at 50 MB. A local server raises it to 2000 MB:
+
+```bash
+docker run -d --name telegram-bot-api --restart unless-stopped \
+  --env-file /root/video_loader/.botapi.env \
+  -e TELEGRAM_LOCAL=1 \
+  -p 127.0.0.1:8081:8081 \
+  -v telegram-bot-api-data:/var/lib/telegram-bot-api \
+  aiogram/telegram-bot-api:10.4
+```
+
+`.botapi.env` must contain your own `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`
+from https://my.telegram.org/apps (mode `600`, never commit it). Then set
+`LOCAL_BOT_API_URL=http://127.0.0.1:8081` in `.env`.
+
+> [!IMPORTANT]
+> Before switching from the cloud API you must call `logOut` on
+> `api.telegram.org`, otherwise the bot stops receiving updates. Rollback:
+> `logOut` on the local server, remove `LOCAL_BOT_API_URL`, restart the service.
+> Full recipe: `walkthrough.md`, section 10.
+
+> [!NOTE]
+> Telegram cannot decode AV1/VP9 or Opus-in-MP4 in `sendVideo` — the message is
+> accepted but renders as a 320×320, 0-second stub. That is why the YouTube
+> selector prefers H.264 + AAC and tops out at 1080p60: 4K on YouTube exists
+> only as VP9/AV1.
+>
+> For files above ~10 MB Telegram also skips automatic video analysis, so the
+> handler passes `width`, `height` and `duration` explicitly. Without them even
+> a valid H.264 file shows up as a 320×320 stub.
+
 ---
 
 ## 🏗 Architecture
 
 The project follows a modular structure:
 
+- `main.py`: Entry point; builds a local-Bot-API `AiohttpSession` when `LOCAL_BOT_API_URL` is set.
 - `handlers/`: Command, message and inline-query logic. `messages.py` orchestrates a request: try yt-dlp for video, and fall back to a gallery-dl carousel when a post has no video stream.
 - `services/downloader.py`: Video download via yt-dlp, with per-platform options, an anonymous retry when Instagram refuses the session, and guaranteed temp cleanup.
 - `services/carousel.py`: Instagram photo posts via gallery-dl, WebP → JPEG conversion, size-capped.

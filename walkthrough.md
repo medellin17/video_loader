@@ -5,8 +5,8 @@
 cd /root/video_loader
 
 # Нужен Python 3.11+ — yt-dlp больше не поддерживает 3.10
-python3.11 -m venv venv
-source venv/bin/activate
+python3.11 -m venv venv311
+source venv311/bin/activate
 pip install -r requirements.txt
 
 # Системные пакеты: ffmpeg для склейки DASH-потоков, aria2 для быстрой
@@ -87,13 +87,13 @@ python3 tools/cookie_upload.py
 
 ### Проверка, что куки рабочие
 ```bash
-./venv/bin/yt-dlp --cookies cookies_inst.txt -F "https://www.instagram.com/reel/<SHORTCODE>/"
+./venv311/bin/yt-dlp --cookies cookies_inst.txt -F "https://www.instagram.com/reel/<SHORTCODE>/"
 ```
 Если список форматов пуст, а пост точно с видео — куки не подходят.
 
 Отдельно убедитесь, что куки вообще нужны — сравните с анонимным запросом:
 ```bash
-./venv/bin/yt-dlp -F "https://www.instagram.com/reel/<SHORTCODE>/"
+./venv311/bin/yt-dlp -F "https://www.instagram.com/reel/<SHORTCODE>/"
 ```
 Форматы есть в обоих случаях — значит видео качается и без сессии, и чинить
 ничего не нужно.
@@ -112,7 +112,7 @@ python3 tools/cookie_upload.py
 ## 4. Пробный запуск
 Запустите бота вручную, чтобы убедиться в отсутствии ошибок:
 ```bash
-./venv/bin/python main.py
+./venv311/bin/python main.py
 ```
 Если видите `INFO:root:Starting bot...`, значит всё работает. Можно проверять в Telegram.
 
@@ -179,7 +179,7 @@ journalctl -u videoloader | grep -i health
     [Service]
     User=root
     WorkingDirectory=/root/video_loader
-    ExecStart=/root/video_loader/venv/bin/python main.py
+    ExecStart=/root/video_loader/venv311/bin/python main.py
     Restart=always
 
     [Install]
@@ -217,4 +217,49 @@ systemctl restart videoloader
 ls downloads/
 ```
 Должно быть пусто (при отсутствии активных загрузок).
+
+## 10. Локальный Bot API server (лимит 2 ГБ вместо 50 МБ)
+
+Нужны собственные `api_id` и `api_hash` от https://my.telegram.org/apps →
+**API development tools**. Хранятся в `/root/video_loader/.botapi.env`
+(права `600`, в `.gitignore`), отдельно от `.env`, чтобы `BOT_TOKEN` не попал
+в окружение контейнера. Записать одной строкой, не светя значениями:
+
+```bash
+cd /root/video_loader && set +o history && printf 'TELEGRAM_API_ID=<ID>\nTELEGRAM_API_HASH=<HASH>\n' > .botapi.env && chmod 600 .botapi.env && set -o history
+```
+
+### Поднятый сервер
+
+```bash
+docker run -d --name telegram-bot-api --restart unless-stopped \
+  --env-file /root/video_loader/.botapi.env \
+  -e TELEGRAM_LOCAL=1 \
+  -p 127.0.0.1:8081:8081 \
+  -v telegram-bot-api-data:/var/lib/telegram-bot-api \
+  aiogram/telegram-bot-api:10.4
+```
+
+Слушает **только localhost**. Проверка: `docker exec telegram-bot-api ps aux`
+должна показать флаг `--local`.
+
+Бот переведён через `LOCAL_BOT_API_URL=http://127.0.0.1:8081` в `.env`:
+`main.py` создаёт `AiohttpSession(api=TelegramAPIServer.from_base(..., is_local=True))`.
+
+**Важно:** при переводе бота с облачного API на локальный нужно сначала вызвать
+`logOut` на `api.telegram.org`, иначе бот не будет получать updates. Откат —
+`logOut` на локальный сервер, убрать `LOCAL_BOT_API_URL`, перезапустить сервис.
+
+### Ограничения формата и метаданные
+
+* Telegram не декодирует AV1/VP9 и Opus в MP4: файл принимается, но показывается
+  заглушкой 320×320 с длительностью 0. Поэтому YouTube-селектор требует
+  **H.264 + AAC** (`bv*[vcodec^=avc1]+ba[acodec^=mp4a]/...`) — максимум
+  1080p60. 4K на YouTube есть только в VP9/AV1, доставить его через sendVideo
+  нельзя.
+* Для файлов больше ~10 МБ Telegram не определяет параметры видео сам.
+  `handlers/messages.py` передаёт `width`, `height`, `duration` из yt-dlp
+  явно — иначе снова заглушка 320×320. Проверено на 23 МБ: с явными
+  параметрами Telegram возвращает 1080×1920, 34 с.
+
 

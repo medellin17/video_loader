@@ -32,6 +32,9 @@ target/
 .env
 .env.local
 *.env.*
+.botapi.env
+123
+.context/
 
 # Live account sessions - never commit these
 cookies*.txt

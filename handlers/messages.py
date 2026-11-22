@@ -12,8 +12,8 @@ from utils.validators import extract_url, is_supported_url
 
 router = Router()
 
-# Telegram Bot API rejects uploads above 50 MB via sendVideo.
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Local Bot API server accepts up to 2 GB; keep a safety margin below the cap.
+MAX_UPLOAD_BYTES = 1900 * 1024 * 1024
 
 
 def _is_no_video_error(err: DownloadError) -> bool:
@@ -48,7 +48,7 @@ async def handle_message(message: types.Message):
         if size > MAX_UPLOAD_BYTES:
             await status_msg.edit_text(
                 f"📦 Файл слишком большой: {size / 1024 / 1024:.1f} МБ\n"
-                "Telegram принимает не больше 50 МБ. Попробуй другое видео."
+                f"Telegram принимает не больше {MAX_UPLOAD_BYTES / 1024 ** 3:.1f} ГБ. Попробуй другое видео."
             )
             return
 
@@ -57,10 +57,15 @@ async def handle_message(message: types.Message):
             f"👤 {html.escape(result['author'])}\n\n@loader_mdbot"
         )
 
+        # Large uploads are not auto-analysed by Telegram: without explicit
+        # width/height/duration the video shows up as a 320x320, 0-second stub.
         await message.answer_video(
             video=FSInputFile(result["path"]),
             caption=caption,
             supports_streaming=True,
+            width=result.get("width"),
+            height=result.get("height"),
+            duration=result.get("duration"),
         )
         await status_msg.delete()
 

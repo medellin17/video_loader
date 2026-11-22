@@ -142,11 +142,19 @@ def _build_opts(platform: str, tmpdir: Path) -> dict:
     if platform == "YouTube":
         cookie_file = COOKIES_YT_PATH
         ydl_opts.update({
-            "format": "bestvideo+bestaudio/best",
+            # Telegram's sendVideo needs H.264 video AND AAC audio in MP4.
+            # AV1/VP9 or Opus-in-MP4 are accepted but show up as a 320x320,
+            # 0-second video. On YouTube H.264 caps at 1080p60, and format 140
+            # is AAC — still far above the old 360p progressive format.
+            "format": (
+                "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/"
+                "bv*+ba[acodec^=mp4a]/bv*+ba/b"
+            ),
             "merge_output_format": "mp4",
             "external_downloader": "aria2c",
             "external_downloader_args": ["-x16", "-k1M"],
-            "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+            # No custom player_client: the old ["android", "web"] workaround
+            # now exposes only the 360p progressive format for Shorts.
         })
     elif platform == "Instagram":
         cookie_file = COOKIES_INST_PATH
@@ -196,5 +204,7 @@ def _download_sync(url: str, opts: dict, tmpdir: Path) -> dict:
             "tmpdir": str(tmpdir),
             "title": info.get("title") or "Video",
             "duration": info.get("duration"),
+            "width": info.get("width"),
+            "height": info.get("height"),
             "author": info.get("uploader") or info.get("channel") or "Unknown",
         }

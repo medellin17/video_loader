@@ -3,8 +3,10 @@ import logging
 import sys
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from config import BOT_TOKEN
+from config import BOT_TOKEN, LOCAL_BOT_API_URL
 from handlers import main_router
 from services.monitor import run_health_monitor
 
@@ -16,7 +18,18 @@ async def main():
         logging.error("BOT_TOKEN is not set in .env file!")
         return
 
-    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    session = None
+    if LOCAL_BOT_API_URL:
+        session = AiohttpSession(
+            api=TelegramAPIServer.from_base(LOCAL_BOT_API_URL, is_local=True)
+        )
+        logging.info("Using local Bot API server: %s", LOCAL_BOT_API_URL)
+
+    bot = Bot(
+        token=BOT_TOKEN,
+        session=session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
     dp = Dispatcher()
 
     dp.include_router(main_router)
