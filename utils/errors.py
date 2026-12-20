@@ -62,8 +62,13 @@ _RULES: list[tuple[str, str]] = [
     # blame the session/cookies here - the post simply has no video.
     (
         "no video formats found",
-        "📷 В этом посте нет видео — похоже, это карусель из фотографий.\n"
-        "Бот качает только видео. Попробуй Reel или ролик.",
+        "📷 В этом посте нет видео — похоже, это фото или карусель.\n"
+        "Скачать фото не получилось. Попробуй Reel или ролик.",
+    ),
+    (
+        "there is no video in this post",
+        "📷 В этом посте нет видео — похоже, это фото или карусель.\n"
+        "Скачать фото не получилось. Попробуй Reel или ролик.",
     ),
     (
         "no video could be found in this tweet",

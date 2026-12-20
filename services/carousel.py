@@ -23,9 +23,11 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import yt_dlp
 from PIL import Image
 
 from config import COOKIES_INST_PATH, DOWNLOAD_DIR
+from services import proxies as proxy_pool
 
 # Telegram refuses media groups larger than this.
 MAX_MEDIA = 10
@@ -113,13 +115,125 @@ def _meta_from_stream(raw: str) -> dict:
     return meta
 
 
+def _best_image_url(media: dict) -> str | None:
+    """Pick the largest image candidate from a yt-dlp media/entry dict."""
+    thumbnails = [
+        t for t in (media.get("thumbnails") or [])
+        if isinstance(t, dict) and isinstance(t.get("url"), str)
+    ]
+    if not thumbnails:
+        return None
+    # yt-dlp orders thumbnails from lowest to highest preference. Instagram
+    # candidates often omit dimensions, so the last item wins ties.
+    return max(
+        enumerate(thumbnails),
+        key=lambda pair: (
+            (pair[1].get("width") or 0) * (pair[1].get("height") or 0),
+            pair[0],
+        ),
+    )[1]["url"]
+
+
+def _extract_public_info(url: str, proxy: str | None = None) -> dict | None:
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "ignore_no_formats_error": True,
+        "socket_timeout": 30,
+        "retries": 2,
+    }
+    if proxy:
+        opts["proxy"] = proxy
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
+def _photo_urls_from_info(info: dict | None) -> tuple[list[str], dict]:
+    if not info:
+        return [], {}
+
+    if info.get("_type") == "playlist":
+        media_items = list(info.get("entries") or [])
+    else:
+        media_items = [info]
+
+    urls: list[str] = []
+    for item in media_items:
+        if isinstance(item, dict):
+            image_url = _best_image_url(item)
+            if image_url:
+                urls.append(image_url)
+
+    meta = {
+        "author": info.get("uploader") or info.get("channel") or "Unknown",
+        "caption": (info.get("description") or "").strip(),
+        "count": len(urls),
+    }
+    return urls, meta
+
+
+def _public_photo_urls(url: str) -> tuple[list[str], dict]:
+    """
+    Extract public Instagram photo/carousel URLs without cookies.
+
+    yt-dlp's logged-out GraphQL query already returns image_versions2
+    candidates for photo posts inside `thumbnails` (and carousel_media as a
+    playlist); normally it only fails afterwards because there are no video
+    formats, so `ignore_no_formats_error` lets the metadata through.
+    If the host IP is rate-limited, retry through the optional proxy pool.
+    """
+    try:
+        return _photo_urls_from_info(_extract_public_info(url))
+    except Exception as e:
+        if not proxy_pool.looks_rate_limited(str(e)):
+            raise
+        last_error = e
+        logging.warning(
+            "Instagram public metadata direct failed (%s); trying proxies",
+            str(e)[:160],
+        )
+
+    for proxy in proxy_pool.proxy_attempts():
+        label = proxy_pool.proxy_label(proxy)
+        try:
+            logging.info("Instagram public metadata via proxy %s", label)
+            return _photo_urls_from_info(_extract_public_info(url, proxy=proxy))
+        except Exception as e:
+            last_error = e
+            logging.warning(
+                "Instagram proxy %s failed: %s", label, str(e)[:160]
+            )
+    raise last_error
+
+
+def _has_session_cookie() -> bool:
+    """True only when the cookie file actually contains an Instagram sessionid."""
+    if not COOKIES_INST_PATH or not Path(COOKIES_INST_PATH).exists():
+        return False
+    try:
+        lines = Path(COOKIES_INST_PATH).read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#") or not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7 and parts[5] == "sessionid":
+            return True
+    return False
+
+
 def _download(url: str, dest: Path) -> int:
     """Fetch one image with a size cap, return bytes written."""
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                              "AppleWebKit/537.36 (KHTML, like Gecko) "
-                             "Chrome/140.0.0.0 Safari/537.36"},
+                             "Chrome/140.0.0.0 Safari/537.36",
+                 "Referer": "https://www.instagram.com/"},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         declared = resp.headers.get("Content-Length")
@@ -155,13 +269,8 @@ def _to_jpeg(src: Path, dest: Path) -> int:
     return dest.stat().st_size
 
 
-async def download_carousel(url: str) -> dict:
-    """
-    Download an Instagram photo post.
-
-    Returns a dict with 'paths' (list of jpg paths), 'tmpdir', 'author',
-    'caption'. Raises CarouselError on any failure.
-    """
+async def _gallery_dl_media(url: str) -> tuple[list[str], dict]:
+    """Use gallery-dl (with cookies) for private/gated posts."""
     # Use this venv's own interpreter: a bare "python3" may point at a
     # different version without gallery-dl/Pillow installed.
     proc = await asyncio.create_subprocess_exec(
@@ -180,7 +289,6 @@ async def download_carousel(url: str) -> dict:
         raise CarouselError("Instagram did not respond in time") from None
 
     raw = stdout.decode(errors="replace")
-
     if proc.returncode != 0:
         raise CarouselError(
             f"gallery-dl failed: {stderr.decode(errors='replace').strip()[:200]}"
@@ -189,8 +297,11 @@ async def download_carousel(url: str) -> dict:
     media_urls = _media_urls_from_stream(raw)
     if not media_urls:
         raise CarouselError("no media found in post")
+    return media_urls, _meta_from_stream(raw)
 
-    meta = _meta_from_stream(raw)
+
+async def _download_images(media_urls: list[str], meta: dict) -> dict:
+    """Download/convert selected image URLs into a per-request temp dir."""
     tmpdir = Path(tempfile.mkdtemp(dir=DOWNLOAD_DIR, prefix="car_"))
     loop = asyncio.get_event_loop()
 
@@ -228,6 +339,42 @@ async def download_carousel(url: str) -> dict:
         "caption": meta.get("caption", ""),
         "skipped": max(0, len(media_urls) - MAX_MEDIA),
     }
+
+
+async def download_carousel(url: str) -> dict:
+    """
+    Download an Instagram photo post.
+
+    Public photo posts/carousels are fetched anonymously via yt-dlp's
+    logged-out GraphQL metadata; gallery-dl with cookies is the fallback for
+    posts that are only visible to a session.
+
+    Returns a dict with 'paths' (list of jpg paths), 'tmpdir', 'author',
+    'caption'. Raises CarouselError on any failure.
+    """
+    loop = asyncio.get_event_loop()
+    errors: list[str] = []
+
+    try:
+        media_urls, meta = await loop.run_in_executor(None, _public_photo_urls, url)
+    except Exception as e:
+        media_urls, meta = [], {}
+        errors.append(f"public: {e}")
+
+    if not media_urls:
+        if _has_session_cookie():
+            try:
+                media_urls, meta = await _gallery_dl_media(url)
+            except Exception as e:
+                errors.append(f"gallery-dl: {e}")
+        else:
+            errors.append("gallery-dl: skipped (no sessionid in cookies)")
+
+    if not media_urls:
+        raise CarouselError("; ".join(errors) or "no media found in post")
+
+    logging.info("Carousel: downloading %d image(s) for %s", len(media_urls), url)
+    return await _download_images(media_urls, meta)
 
 
 def cleanup(result: dict | None) -> None:

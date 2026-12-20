@@ -18,7 +18,11 @@ MAX_UPLOAD_BYTES = 1900 * 1024 * 1024
 
 def _is_no_video_error(err: DownloadError) -> bool:
     """True when yt-dlp found no video stream (i.e. a photo post)."""
-    return "no video formats found" in (err.raw or "").lower()
+    raw = (err.raw or "").lower()
+    return (
+        "no video formats found" in raw
+        or "there is no video in this post" in raw
+    )
 
 
 @router.message(F.text)
@@ -78,14 +82,22 @@ async def handle_message(message: types.Message):
                 await status_msg.edit_text("📷 Похоже на карусель — качаю фото...")
                 carousel_result = await carousel.download_carousel(url)
 
-                media = [InputMediaPhoto(media=FSInputFile(p)) for p in carousel_result["paths"]]
                 text = f"📷 <b>{html.escape(carousel_result['author'])}</b>"
                 if carousel_result.get("skipped"):
                     text += f"\n⚠️ Ещё {carousel_result['skipped']} фото не вместилось"
 
-                # Telegram only accepts a caption on the first media item.
-                media[0] = InputMediaPhoto(media=FSInputFile(carousel_result["paths"][0]), caption=text)
-                await message.answer_media_group(media=media)
+                paths = carousel_result["paths"]
+                if len(paths) == 1:
+                    # Telegram rejects media groups with fewer than 2 items.
+                    await message.answer_photo(
+                        photo=FSInputFile(paths[0]),
+                        caption=text,
+                    )
+                else:
+                    media = [InputMediaPhoto(media=FSInputFile(p)) for p in paths]
+                    # Telegram only accepts a caption on the first media item.
+                    media[0] = InputMediaPhoto(media=FSInputFile(paths[0]), caption=text)
+                    await message.answer_media_group(media=media)
                 await status_msg.delete()
                 return
             except CarouselError as ce:

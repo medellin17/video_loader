@@ -8,6 +8,7 @@ from pathlib import Path
 import yt_dlp
 
 from config import DOWNLOAD_DIR, COOKIES_YT_PATH, COOKIES_INST_PATH
+from services import proxies as proxy_pool
 from utils.errors import humanize, detect_platform
 
 
@@ -109,9 +110,26 @@ async def download_video(url: str) -> dict:
                 )
             except Exception as e2:
                 raw = getattr(e2, "raw", "") or str(e2)
-                shutil.rmtree(tmpdir, ignore_errors=True)
                 logging.error("Logged-out retry failed for %s: %s", url, raw)
-                raise DownloadError(humanize(raw, platform), raw) from None
+
+        if platform == "Instagram" and proxy_pool.looks_rate_limited(raw):
+            for proxy in proxy_pool.proxy_attempts():
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                tmpdir = Path(tempfile.mkdtemp(dir=DOWNLOAD_DIR, prefix="dl_"))
+                proxy_opts = _build_opts(platform, tmpdir, proxy=proxy)
+                if session_is_blocked():
+                    proxy_opts.pop("cookiefile", None)
+                label = proxy_pool.proxy_label(proxy)
+                logging.info("Retrying %s via proxy %s", url, label)
+                try:
+                    return await loop.run_in_executor(
+                        None, _download_sync, url, proxy_opts, tmpdir
+                    )
+                except Exception as e3:
+                    raw = getattr(e3, "raw", "") or str(e3)
+                    logging.warning(
+                        "Proxy %s failed for %s: %s", label, url, raw
+                    )
 
         # Never let a partial file survive a failure.
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -119,7 +137,7 @@ async def download_video(url: str) -> dict:
         raise DownloadError(humanize(raw, platform), raw) from None
 
 
-def _build_opts(platform: str, tmpdir: Path) -> dict:
+def _build_opts(platform: str, tmpdir: Path, proxy: str | None = None) -> dict:
     """yt-dlp options for one attempt: shared base plus per-platform tweaks."""
     # NOTE: deliberately no custom User-Agent. yt-dlp ships realistic per-site
     # UAs; a hardcoded old Chrome UA is a bot fingerprint that gets blocked.
@@ -136,6 +154,8 @@ def _build_opts(platform: str, tmpdir: Path) -> dict:
         # showing the user a failure on the first hiccup.
         "retries": 3,
     }
+    if proxy:
+        ydl_opts["proxy"] = proxy
 
     cookie_file = None
 

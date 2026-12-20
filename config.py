@@ -21,5 +21,11 @@ HEALTH_CHECK_INTERVAL_HOURS = int(os.getenv("HEALTH_CHECK_INTERVAL_HOURS", "6"))
 BASE_DIR = Path(__file__).parent
 DOWNLOAD_DIR = BASE_DIR / "downloads"
 
+# Optional proxy pool for Instagram anonymous requests (one per line:
+# host:port:user:pass or a full proxy URL). Empty/missing file = direct only.
+INSTAGRAM_PROXIES_FILE = os.getenv(
+    "INSTAGRAM_PROXIES_FILE", str(BASE_DIR / "proxies_instagram.txt")
+)
+
 # Ensure download directory exists
 DOWNLOAD_DIR.mkdir(exist_ok=True)

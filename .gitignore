@@ -38,6 +38,7 @@ target/
 
 # Live account sessions - never commit these
 cookies*.txt
+proxies*.txt
 
 # Editors
 .vscode/

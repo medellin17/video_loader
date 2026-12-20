@@ -11,7 +11,7 @@ A high-performance Telegram bot for downloading media from **YouTube (Shorts)**,
 ## ✨ Key Features
 
 - 🔴 **YouTube**: Full videos and Shorts in the best codec Telegram can play — up to **4K AV1/VP9**, with H.264 fallback. No server-side transcoding. Downloaded with a 16-connection `aria2c` and merged by FFmpeg.
-- 🟣 **Instagram**: Reels and videos, downloaded anonymously from the public page and upgraded to a session when cookies are usable, plus **photo carousels** sent as a Telegram album.
+- 🟣 **Instagram**: Reels and videos, downloaded anonymously from the public page and upgraded to a session when cookies are usable, plus **public photo posts and carousels** (anonymous yt-dlp metadata, sent as a photo or Telegram album).
 - ⚫ **TikTok**: Watermark-free downloads with browser TLS impersonation.
 - ⚪ **X (Twitter)**: Fast native video downloads from public posts without requiring cookies.
 - 🩺 **Health monitoring**: Cookie sessions are probed on a timer; the admin is alerted the moment a session dies, instead of finding out from user complaints.
@@ -66,17 +66,21 @@ COOKIES_INST_PATH=cookies_inst.txt
 ADMIN_CHAT_ID=
 # How often cookies are probed, hours
 HEALTH_CHECK_INTERVAL_HOURS=6
+# Optional: proxy pool for Instagram anonymous requests (one per line,
+# host:port:user:pass). Used only when the host IP is rate-limited.
+INSTAGRAM_PROXIES_FILE=proxies_instagram.txt
 # Optional: local Bot API server (raises uploads from 50 MB to 2 GB).
 # Leave empty to use the cloud api.telegram.org.
 LOCAL_BOT_API_URL=
 ```
 > [!IMPORTANT]
-> **Instagram videos do not need cookies.** Public posts are scraped from the web page,
-> so the bot works with no session at all. Cookies are still required for **photo
-> carousels** (gallery-dl gets redirected to the login page without them) and they
-> additionally unlock private posts. Export cookies in **Netscape** format (not JSON)
-> and save as `cookies_yt.txt` / `cookies_inst.txt`. At minimum Instagram needs
-> `sessionid`, `ds_user_id` and `csrftoken`. See `walkthrough.md` for the full recipe.
+> **Instagram videos and public photo posts/carousels do not need cookies.** Public
+> videos are scraped from the web page, and public photos/carousels come from
+> yt-dlp's logged-out API metadata, so the bot works with no session at all.
+> Cookies are optional: they unlock private/gated posts and serve as the gallery-dl
+> fallback for photo posts. Export cookies in **Netscape** format (not JSON) and save
+> as `cookies_yt.txt` / `cookies_inst.txt`. At minimum Instagram needs `sessionid`,
+> `ds_user_id` and `csrftoken`. See `walkthrough.md` for the full recipe.
 >
 > Cookies that are present but *unusable* are worse than none: if Instagram puts the
 > session under review, every authenticated call answers HTTP 400
@@ -152,23 +156,24 @@ from https://my.telegram.org/apps (mode `600`, never commit it). Then set
 The project follows a modular structure:
 
 - `main.py`: Entry point; builds a local-Bot-API `AiohttpSession` when `LOCAL_BOT_API_URL` is set.
-- `handlers/`: Command, message and inline-query logic. `messages.py` orchestrates a request: try yt-dlp for video, and fall back to a gallery-dl carousel when a post has no video stream.
+- `handlers/`: Command, message and inline-query logic. `messages.py` orchestrates a request: try yt-dlp for video, and fall back to the photo/carousel path when a post has no video stream.
 - `services/downloader.py`: Video download via yt-dlp, with per-platform options, an anonymous retry when Instagram refuses the session, and guaranteed temp cleanup.
-- `services/carousel.py`: Instagram photo posts via gallery-dl, WebP → JPEG conversion, size-capped.
+- `services/carousel.py`: Instagram photo posts: public posts via yt-dlp's logged-out metadata, gallery-dl with cookies as fallback, WebP → JPEG conversion, size-capped.
 - `services/health.py`: Cookie liveness checks — a live Instagram session returns `200`, a dead one `302`, and `400` + `checkpoint_required` means the session is under review and must be re-uploaded.
 - `services/monitor.py`: Background poller that alerts the admin only on a state *change*, so a dead session produces one message instead of four a day.
+- `services/proxies.py`: Optional rotating proxy pool for Instagram anonymous requests when the host IP gets HTTP 429; credentials are never logged.
 - `utils/errors.py`: Maps raw yt-dlp errors to short Russian messages for chat.
 - `utils/validators.py`: URL detection and extraction.
 - `tools/cookie_upload.py`: One-shot, token-protected uploader for refreshing Instagram cookies without scp.
 - `config.py`: Environment and path configuration.
 
 ### How a photo post is handled
-1. `download_video()` runs yt-dlp, which reports `No video formats found` for a photo-only post.
-2. The handler recognises that specific error and retries with `download_carousel()`.
-3. gallery-dl enumerates the post's media, images are converted to JPEG within Telegram's limits.
-4. The bot sends an album (max 10 items) and deletes the temp directory.
+1. `download_video()` runs yt-dlp, which reports `No video formats found` or `There is no video in this post` for a photo-only post.
+2. The handler recognises those errors and retries with `download_carousel()`.
+3. `download_carousel()` first uses yt-dlp's logged-out metadata to get the image URLs of a public post (single photo or carousel) without cookies. If that finds no media, gallery-dl with cookies is tried as a fallback for private/gated posts.
+4. Images are converted to JPEG within Telegram's limits; a single photo is sent with `sendPhoto`, and multiple items as an album (max 10). The temp directory is deleted.
 
-If the carousel also fails, the user gets the plain yt-dlp error message — no crash.
+If the photo fallback also fails, the user gets a readable Russian message — no crash.
 
 ### Why health monitoring exists
 Expired cookies are silent: every Instagram download starts hitting the login
@@ -196,17 +201,20 @@ Two things break, and both are handled:
    `/status` stayed green while Instagram was unusable. It now parses the body
    and reports the checkpoint as broken, which sends exactly one admin alert.
 
-Only **photo carousels** truly need a working session, since gallery-dl is
-redirected to the login page when logged out.
+Public photo posts and carousels work anonymously too (yt-dlp's logged-out
+metadata); a working session is needed for **private/gated** posts and as the
+gallery-dl fallback when anonymous extraction is unavailable.
 
 ---
 
 ## 📈 Scaling
 
-Only Instagram needs an account, and only for photo carousels. TikTok, YouTube, and
-X (Twitter) work with no session at all, and Instagram videos do too — verified, not
-assumed. See [SCALING.md](SCALING.md) for the measured numbers, the account/IP cost
-model, and where the real ceiling is (it is not CPU, and it is not automatable).
+Only Instagram may need an account, and only for private/gated photo posts (public
+photos/carousels work anonymously via yt-dlp, with gallery-dl as the cookie-backed
+fallback). TikTok, YouTube, and X (Twitter) work with no session at all, and Instagram
+videos do too — verified, not assumed. See [SCALING.md](SCALING.md) for the measured
+numbers, the account/IP cost model, and where the real ceiling is (it is not CPU, and
+it is not automatable).
 
 ---
 

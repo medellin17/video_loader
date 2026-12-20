@@ -62,7 +62,10 @@ def parse_cookie_file(path: str | None) -> tuple[dict, dict]:
         return values, expiries
 
     for line in Path(path).read_text(errors="replace").splitlines():
-        if line.startswith("#") or not line.strip():
+        if line.startswith("#HttpOnly_"):
+            # Netscape export marks HttpOnly cookies (including sessionid) this way.
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#") or not line.strip():
             continue
         parts = line.split("\t")
         if len(parts) < 7:
